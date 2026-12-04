@@ -42,8 +42,8 @@ class Voice:
         max_page = len(reader.pages)
         if start < 1 or end > max_page or start > end:
             raise ValueError(
-                f"Ungültiger Seitenbereich {start}-{end} "
-                f"(max. {max_page}) in {os.path.basename(file_path)}")
+                f"Ungültiger Seitenbereich {start}–{end} in „{os.path.basename(file_path)}“ "
+                f"(die Datei hat {max_page} Seiten).")
         for i in range(start - 1, end):
             self.pages.append(reader.pages[i])
 
@@ -106,9 +106,9 @@ class ScoreGUI:
 
         btn_frame = ttk.Frame(frame)
         btn_frame.grid(row=2, column=0, columnspan=2, pady=(10, 0), sticky="w")
-        ttk.Button(btn_frame, text="Konfiguration laden",
+        ttk.Button(btn_frame, text="Konfiguration öffnen…",
                    command=self.load_from_json).pack(side="left", padx=(0, 6))
-        ttk.Button(btn_frame, text="Konfiguration speichern",
+        ttk.Button(btn_frame, text="Konfiguration speichern…",
                    command=self.save_json).pack(side="left")
 
         self.open_pdf_var = tk.BooleanVar(value=True)
@@ -207,7 +207,7 @@ class ScoreGUI:
 
         btn_frame = ttk.Frame(tab_frame)
         btn_frame.pack(pady=8)
-        ttk.Button(btn_frame, text="+  Datei hinzufügen",
+        ttk.Button(btn_frame, text="+  Eintrag hinzufügen",
                    command=lambda: self.add_file_row(files_frame, canvas)).pack()
 
         self.symphony_frames.append(files_frame)
@@ -269,7 +269,7 @@ class ScoreGUI:
         menu = tk.Menu(self.master, tearoff=0)
         menu.add_command(label="Umbenennen",
                          command=lambda: self.begin_rename(idx, event.x, event.y))
-        menu.add_command(label="Tab schließen", command=lambda: self.close_tab(idx))
+        menu.add_command(label="Sinfonie entfernen", command=lambda: self.close_tab(idx))
         menu.tk_popup(event.x_root, event.y_root)
 
     def close_tab(self, index):
@@ -307,7 +307,7 @@ class ScoreGUI:
         if name and name not in self.voices:
             self.voices[name] = True
             self.update_comboboxes()
-            self.set_status(f"Stimme '{name}' hinzugefügt.")
+            self.set_status(f"Stimme „{name}“ hinzugefügt.")
 
     def update_comboboxes(self):
         """Aktualisiert alle Dropdowns mit den bekannten Stimmen."""
@@ -350,7 +350,8 @@ class ScoreGUI:
                     e_var.set(str(count))
 
         def browse():
-            path = filedialog.askopenfilename(filetypes=[("PDF-Dateien", "*.pdf")])
+            path = filedialog.askopenfilename(title="PDF-Datei auswählen",
+                                              filetypes=[("PDF-Dateien", "*.pdf")])
             if not path:
                 return
             f_var.set(path)
@@ -364,9 +365,10 @@ class ScoreGUI:
                     else:
                         subprocess.Popen(["xdg-open", path])
                 except Exception as e:
-                    messagebox.showerror("Fehler", f"PDF konnte nicht geöffnet werden:\n{e}")
+                    messagebox.showerror("PDF öffnen",
+                                         f"Die PDF-Datei konnte nicht angezeigt werden.\n\n{e}")
 
-        ttk.Button(row_frame, text="Durchsuchen", command=browse).grid(
+        ttk.Button(row_frame, text="Durchsuchen…", command=browse).grid(
             row=0, column=2, sticky="w", padx=5)
 
         # Zeile 2: Stimme (direkt eintippbar oder aus Liste waehlen)
@@ -379,7 +381,7 @@ class ScoreGUI:
         cb.bind("<Return>", lambda e: self.register_voice(v_var.get()))
         cb.bind("<<ComboboxSelected>>", lambda e: None)
         self.voice_comboboxes.append(cb)
-        ttk.Label(row_frame, text="neue Stimme direkt eintippen", style="Muted.TLabel",
+        ttk.Label(row_frame, text="Auswählen oder neuen Namen eingeben", style="Muted.TLabel",
                   foreground=self.palette["muted"]).grid(row=1, column=2, sticky="w", padx=5)
 
         # Zeile 3: Seitenbereich mit Live-Validierung
@@ -436,7 +438,7 @@ class ScoreGUI:
         row_frame.columnconfigure(3, weight=1)
         btn_col = ttk.Frame(row_frame)
         btn_col.grid(row=0, column=3, rowspan=3, sticky="e", padx=(10, 0))
-        ttk.Button(btn_col, text="Duplizieren", command=duplicate_row).pack(fill="x", pady=2)
+        ttk.Button(btn_col, text="Folgeeintrag", command=duplicate_row).pack(fill="x", pady=2)
         ttk.Button(btn_col, text="Entfernen", style="Danger.TButton",
                    command=remove_row).pack(fill="x", pady=2)
 
@@ -474,16 +476,21 @@ class ScoreGUI:
                 e_raw = row.state_vars["end"].get()
 
                 if require_valid:
+                    if not f_val:
+                        raise ValueError("Mindestens ein Eintrag hat keine PDF-Datei.")
+                    if not os.path.exists(f_val):
+                        raise ValueError(f"Die Datei wurde nicht gefunden:\n{f_val}")
                     try:
                         s_val = int(s_raw)
                         e_val = int(e_raw)
                     except ValueError:
-                        raise ValueError("Seitenzahlen müssen ganze Zahlen sein.")
-                    if not f_val or not os.path.exists(f_val):
-                        raise ValueError(f"Ungültiger Dateipfad: {f_val}")
+                        raise ValueError(
+                            f"Der Seitenbereich für „{os.path.basename(f_val)}“ ist "
+                            f"unvollständig. Bitte Start- und Endseite als ganze Zahlen "
+                            f"angeben.")
                     if not v_val:
                         raise ValueError(
-                            f"Keine Stimme gewählt für: {os.path.basename(f_val)}")
+                            f"Für „{os.path.basename(f_val)}“ ist keine Stimme angegeben.")
                 else:
                     s_val = s_raw
                     e_val = e_raw
@@ -500,6 +507,7 @@ class ScoreGUI:
         """Speichert die aktuelle Konfiguration ohne Export."""
         title = self.title_entry.get().strip() or "Konfiguration"
         path = filedialog.asksaveasfilename(
+            title="Konfiguration speichern",
             defaultextension=".json",
             initialfile=f"{title.replace(' ', '_')}_config.json",
             filetypes=[("JSON-Dateien", "*.json")])
@@ -512,12 +520,18 @@ class ScoreGUI:
 
     def load_from_json(self):
         """Baut die Oberflaeche aus einer JSON-Konfiguration neu auf."""
-        path = filedialog.askopenfilename(filetypes=[("JSON-Dateien", "*.json")])
+        path = filedialog.askopenfilename(title="Konfiguration öffnen",
+                                          filetypes=[("JSON-Dateien", "*.json")])
         if not path:
             return
 
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            messagebox.showerror("Konfiguration öffnen",
+                                 f"Die Konfiguration konnte nicht gelesen werden.\n\n{e}")
+            return
 
         self._is_loading = True
 
@@ -574,13 +588,14 @@ class ScoreGUI:
         title = self.title_entry.get().strip()
         composer = self.composer_entry.get().strip()
         if not title or not composer:
-            messagebox.showerror("Fehler", "Titel und Komponist sind erforderlich.")
+            messagebox.showerror("Angaben unvollständig",
+                                 "Bitte Titel und Komponist des Werks angeben.")
             return
 
         try:
             export_data = self.collect_data(require_valid=True)
         except ValueError as e:
-            messagebox.showerror("Fehler", str(e))
+            messagebox.showerror("Angaben unvollständig", str(e))
             return
 
         active_voices = {}
@@ -593,26 +608,33 @@ class ScoreGUI:
                     active_voices[v_val].add_pages(
                         entry["file"], entry["start_page"], entry["end_page"])
         except Exception as e:
-            messagebox.showerror("Verarbeitungsfehler", str(e))
+            messagebox.showerror("Export fehlgeschlagen", str(e))
             return
 
         config_filename = f"{title.replace(' ', '_')}_config.json"
-        with open(config_filename, "w", encoding="utf-8") as f:
-            json.dump(export_data, f, indent=4, ensure_ascii=False)
+        try:
+            with open(config_filename, "w", encoding="utf-8") as f:
+                json.dump(export_data, f, indent=4, ensure_ascii=False)
+            for voice_obj in active_voices.values():
+                voice_obj.export_pdf(title)
+        except OSError as e:  # z. B. Zieldatei noch im PDF-Reader geoeffnet
+            messagebox.showerror("Export fehlgeschlagen",
+                                 f"Der Export konnte nicht abgeschlossen werden.\n\n{e}\n\n"
+                                 f"Ist eine Datei im Ordner „{OUTPUT_FOLDER}“ noch in einem "
+                                 f"anderen Programm geöffnet?")
+            return
 
-        for voice_obj in active_voices.values():
-            voice_obj.export_pdf(title)
-
-        self.set_status(f"{len(active_voices)} Stimmen exportiert nach '{OUTPUT_FOLDER}'.")
+        self.set_status(f"{len(active_voices)} Stimmen in den Ordner „{OUTPUT_FOLDER}“ "
+                        f"exportiert.")
         messagebox.showinfo(
-            "Fertig",
-            f"{len(active_voices)} Stimmen exportiert.\n"
-            f"Konfiguration gespeichert als {config_filename}.")
+            "Export abgeschlossen",
+            f"{len(active_voices)} Stimmen wurden in den Ordner „{OUTPUT_FOLDER}“ exportiert.\n\n"
+            f"Konfiguration gespeichert: {config_filename}")
 
 
 if __name__ == "__main__":
     root = tk.Tk()
     gui = ScoreGUI(root)
-    ttk.Button(root, text="Alle exportieren", style="Accent.TButton", width=20,
+    ttk.Button(root, text="Alle Stimmen exportieren", style="Accent.TButton", width=24,
                command=gui.export_all).pack(pady=(4, 10))
     root.mainloop()
