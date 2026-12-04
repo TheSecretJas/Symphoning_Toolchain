@@ -5,7 +5,7 @@
 # NOTE:     Kommentare und Formatierung wurden mit Unterstuetzung von
 #           kuenstlicher Intelligenz (Claude, Anthropic) erstellt.
 # ----------------------------------------------------------------
-# Ablauf: Ordner waehlen -> Scannen -> Kopienzahlen pruefen/anpassen
+# Ablauf: Ordner waehlen (wird sofort eingelesen) -> Kopienzahlen pruefen/anpassen
 # -> Exportieren. Scan und Export laufen in einem Hintergrund-Thread
 # mit Fortschrittsanzeige, damit die Oberflaeche nicht einfriert.
 # Die Vorschau rechts zeigt die gewaehlte Stimme mit der eingestellten
@@ -29,7 +29,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from pypdf import PdfReader, PdfWriter, Transformation
 
-from ui_theme import apply_theme, style_canvas, style_text
+from ui_theme import apply_theme, style_canvas
 
 try:
     import pypdfium2 as pdfium
@@ -705,7 +705,7 @@ def scan_pdfs(pdf_paths, progress):
         try:
             page_count = len(PdfReader(full_path).pages)
         except Exception as e:
-            errors.append(f"„{file}“ konnte nicht gelesen werden: {e}")
+            errors.append(f"„{file}“: {e}")
             continue
 
         voice_name = extract_voice_name(file)
@@ -842,7 +842,7 @@ class ExporterGUI:
         self.canvas.bind_all("<Button-5>", lambda e: self.canvas.yview_scroll(1, "units"))
 
     def setup_bottom_ui(self):
-        frame = ttk.Frame(self.master, padding=(16, 12, 16, 8))
+        frame = ttk.Frame(self.master, padding=(16, 12, 16, 16))
         frame.pack(fill="x")
 
         self.total_var = tk.StringVar(value="Druckvolumen gesamt: 0 Seiten")
@@ -854,10 +854,6 @@ class ExporterGUI:
         self.export_btn.pack(side="right")
         ttk.Button(frame, text="Ausgabeordner öffnen",
                    command=self.open_output).pack(side="right", padx=(0, 6))
-
-        self.log_text = tk.Text(self.master, height=6, state="disabled")
-        style_text(self.log_text, self.palette)
-        self.log_text.pack(fill="x", padx=16, pady=(0, 16))
 
     @staticmethod
     def _configure_columns(frame):
@@ -882,12 +878,10 @@ class ExporterGUI:
                 elif kind == "progress":
                     value, maximum = payload
                     self.progress.configure(maximum=maximum, value=value)
-                elif kind == "log":
-                    self.log(payload)
                 elif kind == "scan_done":
                     self.finish_scan(*payload)
                 elif kind == "export_done":
-                    self.finish_export(payload)
+                    self.finish_export(*payload)
                 elif kind == "export_failed":
                     self.fail_export(payload)
         except queue.Empty:
@@ -911,11 +905,12 @@ class ExporterGUI:
         if busy:
             self.export_btn.configure(state="disabled")
 
-    def log(self, msg):
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", msg + "\n")
-        self.log_text.see("end")
-        self.log_text.configure(state="disabled")
+    @staticmethod
+    def show_problems(title, intro, problems):
+        """Zeigt uebersprungene Dateien gesammelt in einem Hinweisdialog."""
+        shown = problems[:10]
+        more = f"\n… und {len(problems) - 10} weitere" if len(problems) > 10 else ""
+        messagebox.showwarning(title, intro + "\n\n" + "\n".join(shown) + more)
 
     # ------------------------------------------------------------
     # Scannen
@@ -939,12 +934,13 @@ class ExporterGUI:
         pdf_paths = collect_pdf_paths(base)
         if not pdf_paths:
             self.status_var.set("Keine PDF-Dateien gefunden.")
-            self.log("Keine PDF-Dateien gefunden. Erwartet wird je Werk ein Unterordner "
-                     "mit Dateien nach dem Schema Werk_Stimme.pdf.")
+            messagebox.showwarning("Keine PDF-Dateien gefunden",
+                                   "Erwartet wird je Werk ein Unterordner mit Dateien "
+                                   "nach dem Schema Werk_Stimme.pdf.")
             return
 
         self.set_busy(True)
-        self.log(f"{len(pdf_paths)} PDF-Dateien werden eingelesen …")
+        self.status_var.set(f"{len(pdf_paths)} PDF-Dateien werden eingelesen …")
 
         # Verwaiste tk-Variablen jetzt im Hauptthread einsammeln, damit
         # der Garbage-Collector sie nicht spaeter im Worker-Thread
@@ -959,17 +955,14 @@ class ExporterGUI:
             try:
                 voices, scores, errors = scan_pdfs(pdf_paths, progress)
             except Exception as e:
-                self.msg_queue.put(("log", f"Einlesen fehlgeschlagen: {e}"))
-                self.msg_queue.put(("scan_done", ({}, [])))
+                self.msg_queue.put(("scan_done", ({}, [], [f"Einlesen fehlgeschlagen: {e}"])))
                 return
-            for err in errors:
-                self.msg_queue.put(("log", err))
-            self.msg_queue.put(("scan_done", (voices, scores)))
+            self.msg_queue.put(("scan_done", (voices, scores, errors)))
 
         self.worker = threading.Thread(target=worker, daemon=True)
         self.worker.start()
 
-    def finish_scan(self, voices, scores):
+    def finish_scan(self, voices, scores, errors):
         """Baut nach dem Scan die Tabelle im Hauptthread auf."""
         self.voices = voices
         self.scores = scores
@@ -1001,12 +994,16 @@ class ExporterGUI:
 
         if self.voices or self.scores:
             self.export_btn.configure(state="normal")
+            skipped = f", {len(errors)} Datei(en) übersprungen" if errors else ""
             self.status_var.set(f"{len(self.voices)} Stimmen und {len(self.scores)} "
-                                f"Partituren eingelesen.")
-            self.log("Einlesen abgeschlossen. Kopienzahl und Skalierung prüfen, "
-                     "anschließend exportieren.")
+                                f"Partituren eingelesen{skipped}. Kopienzahl und "
+                                f"Skalierung prüfen, anschließend exportieren.")
         else:
             self.status_var.set("Keine Stimmen gefunden.")
+        if errors:
+            self.show_problems("Dateien übersprungen",
+                               "Folgende Dateien konnten nicht gelesen werden und "
+                               "fehlen in der Tabelle:", errors)
 
     def add_row(self, name, pages, default_copies, scalable=True):
         """Fuegt eine Tabellenzeile mit editierbarer Kopienzahl hinzu."""
@@ -1147,15 +1144,14 @@ class ExporterGUI:
             except Exception as e:  # z. B. Zieldatei noch im PDF-Reader geoeffnet
                 self.msg_queue.put(("export_failed", str(e) or type(e).__name__))
             else:
-                self.msg_queue.put(("export_done", out_dir))
+                self.msg_queue.put(("export_done", (out_dir, problems)))
+
+        problems = []  # beim Export uebersprungene Dateien
 
         def export(out_dir):
             os.makedirs(out_dir, exist_ok=True)
             report_lines = []
-
-            def report(msg):
-                report_lines.append(msg)
-                self.msg_queue.put(("log", msg))
+            report = report_lines.append
 
             # Stimmen zusammenfuehren
             total_voices = len(voices)
@@ -1173,9 +1169,7 @@ class ExporterGUI:
                             added = writer.add_page(page)
                             scale_page_centered(added, own.get(offset + i, voice_scale) / 100)
                     except Exception as e:
-                        self.msg_queue.put(
-                            ("log", f"„{os.path.basename(path)}“ konnte nicht gelesen "
-                                    f"werden: {e}"))
+                        problems.append(f"„{os.path.basename(path)}“ ({voice_name}): {e}")
                     offset += count
                 filename = f"{voice_name}.pdf".replace(" ", "_")
                 with open(os.path.join(out_dir, filename), "wb") as f:
@@ -1226,22 +1220,26 @@ class ExporterGUI:
         self.worker = threading.Thread(target=worker, daemon=True)
         self.worker.start()
 
-    def finish_export(self, out_dir):
+    def finish_export(self, out_dir, problems):
         self.set_busy(False)
         self.export_btn.configure(state="normal")
         self.progress.configure(value=0)
-        self.status_var.set("Export abgeschlossen.")
-        self.log(f"Druckübersicht gespeichert: "
-                 f"{os.path.join(out_dir, 'Druckuebersicht.txt')}")
-        messagebox.showinfo("Export abgeschlossen",
-                            f"Alle Stimmen wurden exportiert.\n\nAusgabeordner:\n{out_dir}")
+        self.status_var.set("Export abgeschlossen. Druckübersicht: "
+                            "Druckuebersicht.txt im Ausgabeordner.")
+        if problems:
+            self.show_problems("Export mit Hinweisen",
+                               f"Export abgeschlossen, folgende Dateien konnten jedoch "
+                               f"nicht gelesen werden und fehlen in den Stimmen:\n"
+                               f"Ausgabeordner: {out_dir}", problems)
+        else:
+            messagebox.showinfo("Export abgeschlossen",
+                                f"Alle Stimmen wurden exportiert.\n\nAusgabeordner:\n{out_dir}")
 
     def fail_export(self, message):
         self.set_busy(False)
         self.export_btn.configure(state="normal")
         self.progress.configure(value=0)
         self.status_var.set("Export fehlgeschlagen.")
-        self.log(f"Export fehlgeschlagen: {message}")
         messagebox.showerror("Export fehlgeschlagen",
                              f"Der Export konnte nicht abgeschlossen werden.\n\n{message}\n\n"
                              f"Ist eine Datei im Ausgabeordner noch in einem anderen "
