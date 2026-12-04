@@ -23,6 +23,7 @@ import queue
 import shutil
 import threading
 import unicodedata
+from datetime import datetime
 from collections import OrderedDict
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -50,10 +51,15 @@ SCALE_DEFAULT = 100
 SCALE_MIN = 50
 SCALE_MAX = 200
 
-# Spaltenbreiten der Tabelle in Pixeln (Kopfzeile und Zeilen identisch,
-# damit die Ueberschriften unabhaengig von der Schrift buendig sind)
-COLUMNS = (("Stimme", 180, "w"), ("Seiten", 60, "e"), ("Kopien", 140, "e"),
-           ("Gesamt", 70, "e"), ("Skalierung %", 150, "e"), ("", 80, "w"))
+# Tabellenspalten: (Ueberschrift, Mindestbreite in Pixeln, Ausrichtung).
+# Kopfzeile und Zeilen nutzen dieselben Werte, damit alles buendig ist:
+# Zahlen rechtsbuendig, Eingabefelder linksbuendig unter der Ueberschrift.
+COLUMNS = (("Stimme", 190, "w"), ("Seiten", 64, "e"), ("Kopien", 150, "w"),
+           ("Druckseiten", 96, "e"), ("Skalierung (%)", 150, "w"),
+           ("Einzelseiten", 110, "w"))
+COL_PAD = 6  # Abstand links/rechts je Zelle
+SCORES_ROW = "Partituren"  # Sammelzeile, wird unveraendert kopiert
+NO_SELECTION = "Keine Stimme ausgewählt"
 
 # Vorschau: Renderhoehe in Pixeln (die Anzeige passt sich dem verfuegbaren
 # Platz an) und Grauwert, unter dem ein Pixel als Inhalt (Notentinte)
@@ -316,7 +322,7 @@ class PreviewPanel:
         self._syncing = False        # unterdrueckt Rueckkopplung beim Setzen
         self._redraw_pending = False
 
-        self.title_var = tk.StringVar(value="Stimme in der Tabelle anklicken.")
+        self.title_var = tk.StringVar(value=NO_SELECTION)
         ttk.Label(self.frame, textvariable=self.title_var,
                   style="Strong.TLabel").pack(anchor="w")
 
@@ -355,7 +361,7 @@ class PreviewPanel:
         page_box = ttk.Frame(self.frame)
         page_box.pack(side="bottom", fill="x")
         self.own_var = tk.BooleanVar(value=False)
-        self.own_check = ttk.Checkbutton(page_box, text="Eigene Skalierung für diese Seite",
+        self.own_check = ttk.Checkbutton(page_box, text="Individuelle Skalierung für diese Seite",
                                          variable=self.own_var, command=self.toggle_own)
         self.own_check.pack(anchor="w")
         spin_row = ttk.Frame(page_box)
@@ -365,7 +371,7 @@ class PreviewPanel:
                                      textvariable=self.page_scale_var, width=5)
         self.page_spin.pack(side="left")
         ttk.Label(spin_row, text="%").pack(side="left", padx=(4, 0))
-        self.page_fit_btn = ttk.Button(spin_row, text="Seitenmax.", command=self.fit_page)
+        self.page_fit_btn = ttk.Button(spin_row, text="Maximum", command=self.fit_page)
         self.page_fit_btn.pack(side="right")
         self.page_scale_var.trace_add("write", lambda *a: self.on_page_scale())
 
@@ -380,10 +386,11 @@ class PreviewPanel:
         self.canvas.bind("<Configure>", lambda e: self.schedule_redraw())
 
         if pdfium is None:
-            self.title_var.set("Vorschau nicht verfügbar.")
-            self.warn_var.set("Dafür einmalig installieren:\n"
+            self.title_var.set("Vorschau nicht verfügbar")
+            self.warn_var.set("Für die Vorschau werden pypdfium2 und Pillow benötigt:\n"
                               "pip install pypdfium2 pillow")
         else:
+            self._show_hint()
             self.frame.after(POLL_MS, self._poll)
         self._update_controls()
 
@@ -404,13 +411,16 @@ class PreviewPanel:
         self.pages = []
         self.overrides = {}
         self.canvas.delete("all")
-        self.title_var.set("Stimme in der Tabelle anklicken." if pdfium
-                           else "Vorschau nicht verfügbar.")
+        self.title_var.set(NO_SELECTION if pdfium else "Vorschau nicht verfügbar")
         self.page_var.set("")
         self.max_var.set("")
         if pdfium:
-            self.warn_var.set("")
+            self._show_hint()
         self._update_controls()
+
+    def _show_hint(self):
+        self.warn_label.configure(foreground=self.palette["muted"])
+        self.warn_var.set("Zum Anzeigen eine Stimme in der Tabelle auswählen.")
 
     def show_voice(self, name, pages, voice_percent, overrides, scalable):
         if pdfium is None:
@@ -558,17 +568,17 @@ class PreviewPanel:
             return
         known = sum(1 for k in self.pages if k in self.maxes or k in self.errors)
         if known < len(self.pages):
-            self.max_var.set(f"Stimme max. ohne Beschnitt: berechne… "
+            self.max_var.set(f"Maximale Skalierung wird ermittelt … "
                              f"({known}/{len(self.pages)})")
         else:
             cut = [i + 1 for i, k in enumerate(self.pages) if k in self.maxes
                    and self.page_percent(i) / 100 > self.maxes[k] + 0.005]
             vmax = self._voice_max()
-            text = (f"Stimme max. ohne Beschnitt: {int(vmax * 100)} %" if vmax is not None
-                    else "Alle Seiten haben eigene Werte.")
+            text = (f"Max. ohne Beschnitt: {int(vmax * 100)} %" if vmax is not None
+                    else "Alle Seiten individuell skaliert.")
             if cut:
                 pages = ", ".join(map(str, cut[:6])) + (" …" if len(cut) > 6 else "")
-                text += f"\nBeschnitten: S. {pages}"
+                text += f"\nBeschnitt auf Seite {pages}"
             self.max_var.set(text)
         self._update_controls()
 
@@ -614,13 +624,13 @@ class PreviewPanel:
             self.page_var.set("")
             return
         key = self.pages[self.index]
-        own = " (eigener Wert)" if self.index in self.overrides else ""
-        self.page_var.set(f"Seite {self.index + 1} / {len(self.pages)}{own}")
+        own = " · individuell" if self.index in self.overrides else ""
+        self.page_var.set(f"Seite {self.index + 1} von {len(self.pages)}{own}")
         cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
 
         if key in self.errors:
             self.warn_label.configure(foreground=self.palette["error"])
-            self.warn_var.set(f"Seite kann nicht angezeigt werden:\n{self.errors[key]}")
+            self.warn_var.set(f"Seite konnte nicht geladen werden:\n{self.errors[key]}")
             return
         image = self.images.get(key)
         if image is None:
@@ -650,10 +660,10 @@ class PreviewPanel:
         self.canvas.create_rectangle(x - 1, y - 1, x + dw, y + dh, outline=color, width=2)
         self.warn_label.configure(foreground=color)
         if cut:
-            self.warn_var.set(f"Auf dieser Seite wird Inhalt abgeschnitten "
-                              f"(Seite verträgt max. {int(page_max * 100)} %).")
+            self.warn_var.set(f"Inhalt wird abgeschnitten. Maximal ohne Beschnitt: "
+                              f"{int(page_max * 100)} %.")
         else:
-            self.warn_var.set("Seite passt vollständig aufs Blatt.")
+            self.warn_var.set("Inhalt passt vollständig auf die Seite.")
 
 
 def collect_pdf_paths(base_folder):
@@ -695,7 +705,7 @@ def scan_pdfs(pdf_paths, progress):
         try:
             page_count = len(PdfReader(full_path).pages)
         except Exception as e:
-            errors.append(f"Fehler beim Lesen von {file}: {e}")
+            errors.append(f"„{file}“ konnte nicht gelesen werden: {e}")
             continue
 
         voice_name = extract_voice_name(file)
@@ -759,7 +769,7 @@ class ExporterGUI:
         head = ttk.Frame(self.master, padding=(16, 14, 16, 4))
         head.pack(fill="x")
         ttk.Label(head, text="Druckexporter", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(head, text="Stimmen bündeln, Kopien planen, Skalierung prüfen",
+        ttk.Label(head, text="Stimmen zusammenführen, Auflage festlegen und Druckskalierung prüfen",
                   style="Muted.TLabel", foreground=self.palette["muted"]).pack(anchor="w")
 
         frame = ttk.Frame(self.master, padding=(16, 10, 16, 4))
@@ -769,15 +779,15 @@ class ExporterGUI:
         self.folder_var = tk.StringVar(value=os.getcwd())
         ttk.Entry(frame, textvariable=self.folder_var).pack(
             side="left", fill="x", expand=True, padx=8)
-        self.browse_btn = ttk.Button(frame, text="Durchsuchen", command=self.browse_folder)
+        self.browse_btn = ttk.Button(frame, text="Durchsuchen…", command=self.browse_folder)
         self.browse_btn.pack(side="left", padx=(0, 6))
-        self.scan_btn = ttk.Button(frame, text="Scannen", command=self.start_scan)
+        self.scan_btn = ttk.Button(frame, text="Neu einlesen", command=self.start_scan)
         self.scan_btn.pack(side="left")
 
         # Statuszeile mit Fortschrittsbalken
         status_frame = ttk.Frame(self.master, padding=(16, 2, 16, 6))
         status_frame.pack(fill="x")
-        self.status_var = tk.StringVar(value="Bereit.")
+        self.status_var = tk.StringVar(value="Bereit. Notenordner auswählen, um zu beginnen.")
         ttk.Label(status_frame, textvariable=self.status_var, style="Muted.TLabel",
                   foreground=self.palette["muted"]).pack(side="left")
         self.progress = ttk.Progressbar(status_frame, mode="determinate", length=200)
@@ -799,13 +809,14 @@ class ExporterGUI:
         left = ttk.LabelFrame(middle, text="Stimmen", padding=(10, 6, 6, 6))
         left.pack(side="left", fill="both", expand=True)
 
-        header = ttk.Frame(left, padding=(0, 2, 0, 6))
+        # Kopfzeile; rechts so viel Platz wie die Scrollleiste der Zeilen
+        header = ttk.Frame(left, padding=(0, 2, 16, 6))
         header.pack(fill="x")
         self._configure_columns(header)
         for col, (text, _, anchor) in enumerate(COLUMNS):
             ttk.Label(header, text=text, style="Muted.TLabel",
                       foreground=self.palette["muted"]).grid(
-                row=0, column=col, sticky=anchor, padx=4)
+                row=0, column=col, sticky=anchor, padx=COL_PAD)
         ttk.Separator(left).pack(fill="x", pady=(0, 4))
 
         container = ttk.Frame(left)
@@ -818,7 +829,10 @@ class ExporterGUI:
         self.table_frame.bind(
             "<Configure>",
             lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.create_window((0, 0), window=self.table_frame, anchor="nw")
+        table_window = self.canvas.create_window((0, 0), window=self.table_frame, anchor="nw")
+        # Zeilen auf volle Breite ziehen, damit Trennlinien durchgehen
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(
+            table_window, width=e.width))
         self.canvas.configure(yscrollcommand=scrollbar.set)
         self.canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
@@ -831,7 +845,7 @@ class ExporterGUI:
         frame = ttk.Frame(self.master, padding=(16, 12, 16, 8))
         frame.pack(fill="x")
 
-        self.total_var = tk.StringVar(value="Gesamtdruckvolumen: 0 Seiten")
+        self.total_var = tk.StringVar(value="Druckvolumen gesamt: 0 Seiten")
         ttk.Label(frame, textvariable=self.total_var,
                   style="Strong.TLabel").pack(side="left")
 
@@ -849,6 +863,7 @@ class ExporterGUI:
     def _configure_columns(frame):
         for col, (_, width, _) in enumerate(COLUMNS):
             frame.columnconfigure(col, minsize=width)
+        frame.columnconfigure(len(COLUMNS) - 1, weight=1)  # Rest nach rechts
 
     def _on_mousewheel(self, event):
         if self.canvas.winfo_ismapped():
@@ -873,6 +888,8 @@ class ExporterGUI:
                     self.finish_scan(*payload)
                 elif kind == "export_done":
                     self.finish_export(payload)
+                elif kind == "export_failed":
+                    self.fail_export(payload)
         except queue.Empty:
             pass
         self.master.after(100, self.poll_queue)
@@ -904,7 +921,8 @@ class ExporterGUI:
     # Scannen
     # ------------------------------------------------------------
     def browse_folder(self):
-        path = filedialog.askdirectory(initialdir=self.folder_var.get())
+        path = filedialog.askdirectory(initialdir=self.folder_var.get(),
+                                       title="Notenordner auswählen")
         if path:
             self.folder_var.set(path)
             # Nach der Ordnerwahl direkt einlesen
@@ -913,17 +931,20 @@ class ExporterGUI:
     def start_scan(self):
         base = self.folder_var.get()
         if not os.path.isdir(base):
-            messagebox.showerror("Fehler", "Der gewählte Ordner existiert nicht.")
+            messagebox.showerror("Ordner nicht gefunden",
+                                 f"Der Ordner „{base}“ existiert nicht oder ist nicht "
+                                 f"erreichbar.")
             return
 
         pdf_paths = collect_pdf_paths(base)
         if not pdf_paths:
-            self.log("Keine PDFs gefunden. Erwartet werden Unterordner mit "
-                     "Dateien nach dem Muster Stück_Stimme.pdf.")
+            self.status_var.set("Keine PDF-Dateien gefunden.")
+            self.log("Keine PDF-Dateien gefunden. Erwartet wird je Werk ein Unterordner "
+                     "mit Dateien nach dem Schema Werk_Stimme.pdf.")
             return
 
         self.set_busy(True)
-        self.log(f"Scanne {len(pdf_paths)} PDFs...")
+        self.log(f"{len(pdf_paths)} PDF-Dateien werden eingelesen …")
 
         # Verwaiste tk-Variablen jetzt im Hauptthread einsammeln, damit
         # der Garbage-Collector sie nicht spaeter im Worker-Thread
@@ -932,13 +953,13 @@ class ExporterGUI:
 
         def worker():
             def progress(i, total, filename):
-                self.msg_queue.put(("status", f"Lese {filename} ({i}/{total})"))
+                self.msg_queue.put(("status", f"Lese {filename} … ({i}/{total})"))
                 self.msg_queue.put(("progress", (i, total)))
 
             try:
                 voices, scores, errors = scan_pdfs(pdf_paths, progress)
             except Exception as e:
-                self.msg_queue.put(("log", f"Fehler beim Scannen: {e}"))
+                self.msg_queue.put(("log", f"Einlesen fehlgeschlagen: {e}"))
                 self.msg_queue.put(("scan_done", ({}, [])))
                 return
             for err in errors:
@@ -970,7 +991,9 @@ class ExporterGUI:
         if self.scores:
             score_pages = sum(p for _, _, p in self.scores)
             # Partituren werden unveraendert kopiert -> keine Skalierung
-            self.add_row("Partitur (Summe)", score_pages, 1, scalable=False)
+            if self.voices:
+                ttk.Separator(self.table_frame).pack(fill="x", pady=4)
+            self.add_row(SCORES_ROW, score_pages, 1, scalable=False)
 
         self.update_total()
         self.set_busy(False)
@@ -979,46 +1002,48 @@ class ExporterGUI:
         if self.voices or self.scores:
             self.export_btn.configure(state="normal")
             self.status_var.set(f"{len(self.voices)} Stimmen und {len(self.scores)} "
-                                f"Partituren gefunden.")
-            self.log("Kopienzahlen prüfen, dann exportieren.")
+                                f"Partituren eingelesen.")
+            self.log("Einlesen abgeschlossen. Kopienzahl und Skalierung prüfen, "
+                     "anschließend exportieren.")
         else:
             self.status_var.set("Keine Stimmen gefunden.")
 
     def add_row(self, name, pages, default_copies, scalable=True):
         """Fuegt eine Tabellenzeile mit editierbarer Kopienzahl hinzu."""
-        row = ttk.Frame(self.table_frame)
-        row.pack(fill="x", pady=2)
+        row = ttk.Frame(self.table_frame, padding=(0, 3, 0, 3))
+        row.pack(fill="x")
         self._configure_columns(row)
 
-        name_label = ttk.Label(row, text=name, cursor="hand2")
-        name_label.grid(row=0, column=0, sticky="w", padx=4)
+        def cell(widget, col):
+            widget.grid(row=0, column=col, sticky=COLUMNS[col][2], padx=COL_PAD)
+            return widget
+
+        name_label = cell(ttk.Label(row, text=name, cursor="hand2"), 0)
         self.name_labels[name] = name_label
-        ttk.Label(row, text=str(pages)).grid(row=0, column=1, sticky="e", padx=4)
+        cell(ttk.Label(row, text=str(pages)), 1)
 
         copies_var = tk.StringVar(value=str(default_copies))
-        copies_box = ttk.Spinbox(row, from_=0, to=99, textvariable=copies_var, width=5)
-        copies_box.grid(row=0, column=2, sticky="e", padx=4)
-
-        total_label = ttk.Label(row, text=str(pages * default_copies))
-        total_label.grid(row=0, column=3, sticky="e", padx=4)
+        copies_box = cell(ttk.Spinbox(row, from_=0, to=99, textvariable=copies_var,
+                                      width=5), 2)
+        total_label = cell(ttk.Label(row, text=str(pages * default_copies)), 3)
 
         scale_var = None
         if scalable:
             scale_var = tk.StringVar(value=str(SCALE_DEFAULT))
-            scale_box = ttk.Spinbox(row, from_=SCALE_MIN, to=SCALE_MAX, increment=1,
-                                    textvariable=scale_var, width=5)
-            scale_box.grid(row=0, column=4, sticky="e", padx=4)
-            # Hinweis, wenn einzelne Seiten eigene Werte haben
-            page_label = ttk.Label(row, text="", style="Muted.TLabel",
-                                   foreground=self.palette["accent"], cursor="hand2")
-            page_label.grid(row=0, column=5, sticky="w", padx=4)
+            scale_box = cell(ttk.Spinbox(row, from_=SCALE_MIN, to=SCALE_MAX, increment=1,
+                                         textvariable=scale_var, width=5), 4)
+            # Anzahl der Seiten mit individueller Skalierung
+            page_label = cell(ttk.Label(row, text="–", foreground=self.palette["muted"],
+                                        cursor="hand2"), 5)
             page_label.bind("<Button-1>", lambda e: self.select_voice(name))
             self.page_labels[name] = page_label
             self.page_scales[name] = {}
             scale_box.bind("<FocusIn>", lambda e: self.select_voice(name), add="+")
             scale_var.trace_add("write", lambda *args: self.on_scale_change(name))
         else:
-            ttk.Label(row, text="–").grid(row=0, column=4, sticky="e", padx=4)
+            for col in (4, 5):
+                cell(ttk.Label(row, text="unverändert" if col == 4 else "",
+                               foreground=self.palette["muted"]), col)
 
         # Klick auf die Zeile oder Fokus in einem Feld waehlt die Stimme
         # fuer die Vorschau aus
@@ -1063,7 +1088,10 @@ class ExporterGUI:
         label = self.page_labels.get(self.selected)
         if label is not None:
             count = len(self.page_scales[self.selected])
-            label.configure(text=f"{count} S. eigen" if count else "")
+            if count:
+                label.configure(text=f"{count} angepasst", foreground=self.palette["accent"])
+            else:
+                label.configure(text="–", foreground=self.palette["muted"])
 
     def apply_scale(self, percent):
         """Uebernimmt die maximale Skalierung ohne Beschnitt."""
@@ -1093,7 +1121,7 @@ class ExporterGUI:
             total = pages * self.get_copies(copies_var)
             total_label.configure(text=str(total))
             grand_total += total
-        self.total_var.set(f"Gesamtdruckvolumen: {grand_total} Seiten")
+        self.total_var.set(f"Druckvolumen gesamt: {grand_total} Seiten")
 
     # ------------------------------------------------------------
     # Exportieren
@@ -1114,6 +1142,14 @@ class ExporterGUI:
 
         def worker():
             out_dir = os.path.join(base, OUTPUT_FOLDER)
+            try:
+                export(out_dir)
+            except Exception as e:  # z. B. Zieldatei noch im PDF-Reader geoeffnet
+                self.msg_queue.put(("export_failed", str(e) or type(e).__name__))
+            else:
+                self.msg_queue.put(("export_done", out_dir))
+
+        def export(out_dir):
             os.makedirs(out_dir, exist_ok=True)
             report_lines = []
 
@@ -1123,9 +1159,10 @@ class ExporterGUI:
 
             # Stimmen zusammenfuehren
             total_voices = len(voices)
-            for i, voice_name in enumerate(sorted(voices.keys()), start=1):
-                self.msg_queue.put(("status", f"Exportiere {voice_name} ({i}/{total_voices})"))
-                self.msg_queue.put(("progress", (i, total_voices)))
+            for n, voice_name in enumerate(sorted(voices.keys()), start=1):
+                self.msg_queue.put(("status", f"Exportiere {voice_name} … "
+                                              f"({n}/{total_voices})"))
+                self.msg_queue.put(("progress", (n, total_voices)))
                 voice_scale = scale_by_voice.get(voice_name, SCALE_DEFAULT)
                 own = page_scales.get(voice_name, {})
                 writer = PdfWriter()
@@ -1137,7 +1174,8 @@ class ExporterGUI:
                             scale_page_centered(added, own.get(offset + i, voice_scale) / 100)
                     except Exception as e:
                         self.msg_queue.put(
-                            ("log", f"Fehler beim Lesen von {os.path.basename(path)}: {e}"))
+                            ("log", f"„{os.path.basename(path)}“ konnte nicht gelesen "
+                                    f"werden: {e}"))
                     offset += count
                 filename = f"{voice_name}.pdf".replace(" ", "_")
                 with open(os.path.join(out_dir, filename), "wb") as f:
@@ -1153,7 +1191,10 @@ class ExporterGUI:
             report("=" * 78)
             report(f"{'DRUCKÜBERSICHT':^78}")
             report("=" * 78)
-            report(f"{'Stimme':<24} | {'Seiten':>8} | {'Anzahl':>8} | {'Gesamt':>10}"
+            report(f"Notenordner: {base}")
+            report(f"Erstellt:    {datetime.now():%d.%m.%Y %H:%M}")
+            report("-" * 78)
+            report(f"{'Stimme':<24} | {'Seiten':>8} | {'Kopien':>8} | {'Druckseiten':>11}"
                    f" | {'Skalierung':>10}")
             report("-" * 78)
 
@@ -1162,16 +1203,17 @@ class ExporterGUI:
                 total = pages * copies
                 grand_total += total
                 mark = "*" if name in page_scales else ""  # siehe Liste unten
-                report(f"{name:<24} | {pages:>8} | {copies:>8} | {total:>10}"
-                       f" | {str(scale) + ' %' + mark:>10}")
+                scale_text = "unverändert" if name == SCORES_ROW else f"{scale} %{mark}"
+                report(f"{name:<24} | {pages:>8} | {copies:>8} | {total:>11}"
+                       f" | {scale_text:>10}")
 
             report("=" * 78)
-            report(f"{'GESAMTDRUCKVOLUMEN (Seiten)':<47} | {grand_total:>10}")
+            report(f"{'DRUCKVOLUMEN GESAMT (Seiten)':<46} | {grand_total:>11}")
             report("=" * 78)
 
             if page_scales:
                 report("")
-                report("* Seiten mit eigener Skalierung:")
+                report("* Individuell skalierte Seiten:")
                 for name in sorted(page_scales):
                     entries = ", ".join(f"S. {i + 1}: {pct} %"
                                         for i, pct in sorted(page_scales[name].items()))
@@ -1181,8 +1223,6 @@ class ExporterGUI:
             with open(report_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(report_lines))
 
-            self.msg_queue.put(("export_done", out_dir))
-
         self.worker = threading.Thread(target=worker, daemon=True)
         self.worker.start()
 
@@ -1191,9 +1231,21 @@ class ExporterGUI:
         self.export_btn.configure(state="normal")
         self.progress.configure(value=0)
         self.status_var.set("Export abgeschlossen.")
-        self.log(f"Fertig. Übersicht gespeichert unter: "
+        self.log(f"Druckübersicht gespeichert: "
                  f"{os.path.join(out_dir, 'Druckuebersicht.txt')}")
-        messagebox.showinfo("Fertig", f"Export abgeschlossen.\nAusgabe: {out_dir}")
+        messagebox.showinfo("Export abgeschlossen",
+                            f"Alle Stimmen wurden exportiert.\n\nAusgabeordner:\n{out_dir}")
+
+    def fail_export(self, message):
+        self.set_busy(False)
+        self.export_btn.configure(state="normal")
+        self.progress.configure(value=0)
+        self.status_var.set("Export fehlgeschlagen.")
+        self.log(f"Export fehlgeschlagen: {message}")
+        messagebox.showerror("Export fehlgeschlagen",
+                             f"Der Export konnte nicht abgeschlossen werden.\n\n{message}\n\n"
+                             f"Ist eine Datei im Ausgabeordner noch in einem anderen "
+                             f"Programm geöffnet?")
 
     def open_output(self):
         out_dir = os.path.join(self.folder_var.get(), OUTPUT_FOLDER)
@@ -1201,7 +1253,8 @@ class ExporterGUI:
             if os.name == "nt":
                 os.startfile(out_dir)
         else:
-            messagebox.showinfo("Hinweis", "Der Ausgabeordner existiert noch nicht.")
+            messagebox.showinfo("Ausgabeordner",
+                                "Der Ausgabeordner wird beim ersten Export angelegt.")
 
 
 if __name__ == "__main__":
