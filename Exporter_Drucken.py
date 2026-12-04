@@ -594,6 +594,8 @@ class ExporterGUI:
         path = filedialog.askdirectory(initialdir=self.folder_var.get())
         if path:
             self.folder_var.set(path)
+            # Nach der Ordnerwahl direkt einlesen
+            self.start_scan()
 
     def start_scan(self):
         base = self.folder_var.get()
